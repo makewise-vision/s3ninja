@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
@@ -15,18 +15,39 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v7.0.1
 
-      - name: Determine version
-        run: echo "VERSION=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
-
       - name: Replace version in pom.xml
-        run: sed -i "s/DEVELOPMENT-SNAPSHOT/$VERSION/g" pom.xml
+        run: sed -i "s/DEVELOPMENT-SNAPSHOT/$(echo "$GITHUB_REF_NAME" | tr / -)/g" pom.xml
 
       - name: Package project
         # pom.xml still reads the build number and commit from the variables Drone provided
         env:
           DRONE_BUILD_NUMBER: ${{ github.run_number }}
           DRONE_COMMIT: ${{ github.sha }}
-        run: mvn clean package -DskipTests
+        run: mvn -B clean package -DskipTests
+
+      - name: Upload release directory
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dir
+          path: target/release-dir
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v7.0.1
+
+      - name: Download release directory
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dir
+          path: target/release-dir
+
+      - name: Determine version
+        run: echo "VERSION=$(echo "$GITHUB_REF_NAME" | tr / -)" >> "$GITHUB_ENV"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4.4.0
