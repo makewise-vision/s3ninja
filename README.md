@@ -165,7 +165,10 @@ you wrote the code and have the right to pass it on as an open source
 
 ## License
 
-S3 ninja is licensed under the MIT License:
+S3 ninja is licensed under the MIT License, Copyright (c) 2013-2026 scireum GmbH and Contributors.
+This is a fork of [scireum/s3ninja](https://github.com/scireum/s3ninja) maintained by Makewise and published as
+[makewise/s3-ninja](https://hub.docker.com/r/makewise/s3-ninja) on Docker Hub.
+
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal
