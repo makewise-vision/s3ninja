@@ -1,25 +1,25 @@
-name: Publish Docker Image
+name: Build and Publish Docker Image
 on:
   push:
-    # Only version tags are published, as the image also moves latest and the job announces a new version. Other tags,
-    # such as the sonarqube-* tags which merely trigger an analysis, publish nothing.
     tags:
       - '*.*.*'
+  workflow_dispatch:
 
 jobs:
   publish:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
       image: scireum/sirius-build-jdk27
-      volumes:
-        - /root/.m2:/root/.m2
     steps:
       - name: Checkout project
         uses: actions/checkout@v7.0.1
 
+      - name: Determine version
+        run: echo "VERSION=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
+
       - name: Replace version in pom.xml
-        run: sed -i "s/DEVELOPMENT-SNAPSHOT/$GITHUB_REF_NAME/g" pom.xml
+        run: sed -i "s/DEVELOPMENT-SNAPSHOT/$VERSION/g" pom.xml
 
       - name: Package project
         # pom.xml still reads the build number and commit from the variables Drone provided
@@ -28,7 +28,6 @@ jobs:
           DRONE_COMMIT: ${{ github.sha }}
         run: mvn clean package -DskipTests
 
-      # The image only copies the packaged application onto the runtime, so emulating arm64 is cheap here
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4.4.0
 
@@ -44,11 +43,4 @@ jobs:
       - name: Build and push multi-arch Docker image
         run: >
           docker buildx build --push --platform linux/amd64,linux/arm64
-          -t "scireum/s3-ninja:$GITHUB_REF_NAME" -t scireum/s3-ninja:latest .
-
-      - name: Notify scireum-dev MIO about new version
-        run: |
-          curl -X POST -H 'Content-type: application/json' --data '{
-            "channel": "scireum-dev",
-            "text": "A new version is available: **${{ github.event.repository.name }}**: [${{ github.ref_name }}](https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }})"
-          }' ${{ secrets.MEMOIO_SCIREUM_DEV }}
+          -t "makewise/s3-ninja:$VERSION" -t makewise/s3-ninja:latest .
