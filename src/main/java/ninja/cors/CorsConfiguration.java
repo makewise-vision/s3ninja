@@ -167,11 +167,16 @@ public final class CorsConfiguration {
     }
 
     private static List<String> valuesOf(StructuredNode parent, String name) {
-        return parent.queryNodeList(name)
-                     .stream()
-                     .map(node -> node.getNode().getTextContent().trim())
-                     .filter(Strings::isFilled)
-                     .toList();
+        List<String> values = parent.queryNodeList(name)
+                                    .stream()
+                                    .map(node -> node.getNode().getTextContent().trim())
+                                    .toList();
+        if (values.stream().anyMatch(Strings::isEmpty)) {
+            throw new InvalidRuleException(S3ErrorCode.MalformedXML,
+                                           "The " + name + " element of a CORS rule must not be empty.");
+        }
+
+        return values;
     }
 
     private static void verifySingleWildcard(String value, String element) {

@@ -34,7 +34,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,7 +53,7 @@ public class CorsHandler {
     private static final String HEADER_REQUEST_METHOD = "Access-Control-Request-Method";
     private static final String HEADER_REQUEST_HEADERS = "Access-Control-Request-Headers";
     private static final String VARY_VALUE =
-            "Access-Control-Request-Headers, Access-Control-Request-Method";
+            "Origin, Access-Control-Request-Headers, Access-Control-Request-Method";
     private static final String CORS_NOT_ALLOWED_MESSAGE = "CORSResponse: This CORS request is not allowed. "
                                                            + "This is usually because the evaluation of Origin, "
                                                            + "request method / Access-Control-Request-Method or "
@@ -62,11 +61,8 @@ public class CorsHandler {
                                                            + "by the resource's CORS spec.";
 
     /**
-     * Names the header which exposes response headers to scripts of the requesting origin. It is always exposed,
-     * as the entity tag is of interest to S3 clients even without an explicit CORS rule.
+     * The entity tag is always exposed, as it is of interest to S3 clients even without an explicit CORS rule.
      */
-    private static final String HEADER_EXPOSE_HEADERS = "Access-Control-Expose-Headers";
-
     private static final String EXPOSED_ETAG = "ETag";
 
     @Part
@@ -186,12 +182,20 @@ public class CorsHandler {
     public void handlePreflight(WebContext webContext, String bucketName, @Nullable String key) {
         String origin = webContext.getHeader(HEADER_ORIGIN);
         String requestedMethod = webContext.getHeader(HEADER_REQUEST_METHOD);
-        if (Strings.isEmpty(origin) || Strings.isEmpty(requestedMethod)) {
+        if (Strings.isEmpty(origin)) {
             errorSynthesizer.synthesiseError(webContext,
                                              bucketName,
                                              key,
                                              S3ErrorCode.InvalidRequest,
                                              "Insufficient information. Origin request header needed.");
+            return;
+        }
+        if (Strings.isEmpty(requestedMethod)) {
+            errorSynthesizer.synthesiseError(webContext,
+                                             bucketName,
+                                             key,
+                                             S3ErrorCode.InvalidRequest,
+                                             "Insufficient information. Access-Control-Request-Method request header needed.");
             return;
         }
 
@@ -275,7 +279,7 @@ public class CorsHandler {
             }
         }
 
-        response.setHeader(HEADER_EXPOSE_HEADERS, String.join(", ", exposedHeaders));
+        response.setHeader(HttpHeaderNames.ACCESS_CONTROL_EXPOSE_HEADERS, String.join(", ", exposedHeaders));
     }
 
     private AllowedOrigin determineAllowedOrigin(WebContext webContext,

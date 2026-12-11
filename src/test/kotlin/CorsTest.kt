@@ -94,6 +94,25 @@ class CorsTest {
             assertEquals(400, unsupportedMethod.status)
             assertEquals("InvalidRequest", unsupportedMethod.errorCode())
 
+            val emptyOrigin = send(
+                "PUT",
+                "/$BUCKET?cors",
+                body = corsXml("<CORSRule><AllowedOrigin/><AllowedMethod>GET</AllowedMethod></CORSRule>")
+            )
+            assertEquals(400, emptyOrigin.status)
+            assertEquals("MalformedXML", emptyOrigin.errorCode())
+
+            val emptyHeader = send(
+                "PUT",
+                "/$BUCKET?cors",
+                body = corsXml(
+                    "<CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod>" +
+                    "<AllowedHeader> </AllowedHeader></CORSRule>"
+                )
+            )
+            assertEquals(400, emptyHeader.status)
+            assertEquals("MalformedXML", emptyHeader.errorCode())
+
             val twoWildcards = send(
                 "PUT",
                 "/$BUCKET?cors",
@@ -163,6 +182,13 @@ class CorsTest {
             assertEquals("ETag", response.header("Access-Control-Expose-Headers"))
             assertEquals("3000", response.header("Access-Control-Max-Age"))
             assertEquals("true", response.header("Access-Control-Allow-Credentials"))
+            val vary = response.headers.entries.filter { it.key.equals("Vary", ignoreCase = true) }
+                .flatMap { it.value }
+                .flatMap { it.split(",") }
+                .map { it.trim() }
+            assertEquals(1, vary.count { it == "Origin" })
+            assertTrue(vary.contains("Access-Control-Request-Method"))
+            assertTrue(vary.contains("Access-Control-Request-Headers"))
 
             val wildcardOrigin = send(
                 "OPTIONS",
@@ -243,6 +269,16 @@ class CorsTest {
             )
             assertEquals(400, missingOrigin.status)
             assertEquals("InvalidRequest", missingOrigin.errorCode())
+            assertTrue(missingOrigin.body.contains("Origin request header needed"))
+
+            val missingMethod = send(
+                "OPTIONS",
+                "/$BUCKET",
+                headers = mapOf("Origin" to "https://app.example.com")
+            )
+            assertEquals(400, missingMethod.status)
+            assertEquals("InvalidRequest", missingMethod.errorCode())
+            assertTrue(missingMethod.body.contains("Access-Control-Request-Method request header needed"))
 
             cleanupBuckets(client, BUCKET)
         }
@@ -303,6 +339,13 @@ class CorsTest {
                     )
                 }
             }
+
+            // the UI and its API never answer foreign origins, whatever the bucket's rules say
+            val uiWithOrigin = send("GET", "/ui/$BUCKET", headers = mapOf("Origin" to "https://app.example.com"))
+            assertEquals(200, uiWithOrigin.status)
+            assertNull(uiWithOrigin.header("Access-Control-Allow-Origin"))
+            val apiWithOrigin = send("GET", "/.api/buckets", headers = mapOf("Origin" to "https://app.example.com"))
+            assertNull(apiWithOrigin.header("Access-Control-Allow-Origin"))
 
             val page = send("GET", "/ui/$BUCKET")
             assertEquals(200, page.status)
