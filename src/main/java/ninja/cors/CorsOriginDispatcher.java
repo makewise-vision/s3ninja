@@ -10,8 +10,8 @@ package ninja.cors;
 
 import io.netty.handler.codec.http.HttpHeaderNames;
 import ninja.S3Dispatcher;
-import sirius.kernel.commons.Strings;
 import sirius.kernel.commons.PriorityCollector;
+import sirius.kernel.commons.Strings;
 import sirius.kernel.di.std.Part;
 import sirius.kernel.di.std.Register;
 import sirius.web.http.WebContext;
@@ -49,7 +49,12 @@ public class CorsOriginDispatcher implements WebDispatcher {
     @Override
     public DispatchDecision dispatch(WebContext webContext) {
         if (Strings.isFilled(webContext.getHeader(HttpHeaderNames.ORIGIN))) {
-            corsHandler.resolveOrigin(webContext, S3Dispatcher.determineBucketName(webContext));
+            // The UI and its API do not belong to any bucket. Resolving them without a bucket denies every origin on
+            // purpose: otherwise the controller dispatcher would fall back to reflecting any origin, as CORS is
+            // enabled globally. Note that "ui" and ".api" are no valid bucket names, so they must not be taken for one.
+            String bucketName =
+                    S3Dispatcher.isUiOrApiRequest(webContext) ? null : S3Dispatcher.determineBucketName(webContext);
+            corsHandler.resolveOrigin(webContext, bucketName);
         }
 
         return DispatchDecision.CONTINUE;

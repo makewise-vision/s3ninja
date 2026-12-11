@@ -19,36 +19,22 @@ import sirius.kernel.SiriusExtension
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
 import software.amazon.awssdk.regions.Region
-import software.amazon.awssdk.services.s3.S3AsyncClient
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.S3Configuration
 import software.amazon.awssdk.services.s3.model.BucketCannedACL
 import software.amazon.awssdk.services.s3.model.CORSRule
 import java.net.HttpURLConnection
 import java.net.URI
+import java.time.Instant
+import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @ExtendWith(SiriusExtension::class)
-class CorsTest : BaseSdkSupportTest() {
-
-    override fun getClient(): S3Client {
-        return createClient()
-    }
-
-    override fun getAsyncClient(): S3AsyncClient {
-        return S3AsyncClient.builder()
-            .credentialsProvider(
-                StaticCredentialsProvider.create(
-                    AwsBasicCredentials.create(ACCESS_KEY, SECRET_ACCESS_KEY)
-                )
-            )
-            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
-            .endpointOverride(URI.create(ENDPOINT))
-            .region(Region.EU_CENTRAL_1)
-            .build()
-    }
+class CorsTest {
 
     @Test
     fun `CORS configuration can be stored, read and deleted`() {
@@ -112,6 +98,25 @@ class CorsTest : BaseSdkSupportTest() {
             assertEquals(400, unsupportedMethod.status)
             assertEquals("InvalidRequest", unsupportedMethod.errorCode())
 
+            val emptyOrigin = send(
+                "PUT",
+                "/$BUCKET?cors",
+                body = corsXml("<CORSRule><AllowedOrigin/><AllowedMethod>GET</AllowedMethod></CORSRule>")
+            )
+            assertEquals(400, emptyOrigin.status)
+            assertEquals("MalformedXML", emptyOrigin.errorCode())
+
+            val emptyHeader = send(
+                "PUT",
+                "/$BUCKET?cors",
+                body = corsXml(
+                    "<CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod>" +
+                    "<AllowedHeader> </AllowedHeader></CORSRule>"
+                )
+            )
+            assertEquals(400, emptyHeader.status)
+            assertEquals("MalformedXML", emptyHeader.errorCode())
+
             val twoWildcards = send(
                 "PUT",
                 "/$BUCKET?cors",
@@ -125,22 +130,23 @@ class CorsTest : BaseSdkSupportTest() {
             assertEquals(400, tooMany.status)
             assertEquals("InvalidRequest", tooMany.errorCode())
 
-            val maxAgeTooHigh = send(
+            val negativeMaxAge = send(
                 "PUT",
                 "/$BUCKET?cors",
-                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 86401))
+                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = -1))
             )
-            assertEquals(400, maxAgeTooHigh.status)
-            assertEquals("InvalidRequest", maxAgeTooHigh.errorCode())
-
-            val maxAgeAtLimit = send(
-                "PUT",
-                "/$BUCKET?cors",
-                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 86400))
-            )
-            assertEquals(200, maxAgeAtLimit.status)
+            assertEquals(400, negativeMaxAge.status)
+            assertEquals("InvalidRequest", negativeMaxAge.errorCode())
 
             assertS3Error("NoSuchCORSConfiguration") { client.getBucketCors { it.bucket(BUCKET) } }
+
+            // S3 documents no upper limit for MaxAgeSeconds, so large values must be accepted
+            val largeMaxAge = send(
+                "PUT",
+                "/$BUCKET?cors",
+                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 604800))
+            )
+            assertEquals(200, largeMaxAge.status)
 
             cleanupBuckets(client, BUCKET)
         }
@@ -180,6 +186,13 @@ class CorsTest : BaseSdkSupportTest() {
             assertEquals("ETag", response.header("Access-Control-Expose-Headers"))
             assertEquals("3000", response.header("Access-Control-Max-Age"))
             assertEquals("true", response.header("Access-Control-Allow-Credentials"))
+            val vary = response.headers.entries.filter { it.key.equals("Vary", ignoreCase = true) }
+                .flatMap { it.value }
+                .flatMap { it.split(",") }
+                .map { it.trim() }
+            assertEquals(1, vary.count { it == "Origin" })
+            assertTrue(vary.contains("Access-Control-Request-Method"))
+            assertTrue(vary.contains("Access-Control-Request-Headers"))
 
             val wildcardOrigin = send(
                 "OPTIONS",
@@ -260,6 +273,16 @@ class CorsTest : BaseSdkSupportTest() {
             )
             assertEquals(400, missingOrigin.status)
             assertEquals("InvalidRequest", missingOrigin.errorCode())
+            assertTrue(missingOrigin.body.contains("Origin request header needed"))
+
+            val missingMethod = send(
+                "OPTIONS",
+                "/$BUCKET",
+                headers = mapOf("Origin" to "https://app.example.com")
+            )
+            assertEquals(400, missingMethod.status)
+            assertEquals("InvalidRequest", missingMethod.errorCode())
+            assertTrue(missingMethod.body.contains("Access-Control-Request-Method request header needed"))
 
             cleanupBuckets(client, BUCKET)
         }
@@ -298,6 +321,135 @@ class CorsTest : BaseSdkSupportTest() {
     }
 
     @Test
+    fun `Browser uploads carry the CORS headers of the matching rule`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(
+                        CORSRule.builder()
+                            .allowedOrigins("https://app.example.com")
+                            .allowedMethods("PUT", "POST")
+                            .exposeHeaders("x-amz-meta-shape")
+                            .build()
+                    )
+                }
+            }
+            val origin = mapOf("Origin" to "https://app.example.com")
+
+            val put = send("PUT", "/$BUCKET/put.txt", headers = origin, body = "Test")
+            assertEquals(200, put.status)
+            assertEquals("https://app.example.com", put.header("Access-Control-Allow-Origin"))
+            assertTrue(put.header("Access-Control-Expose-Headers")!!.contains("ETag"))
+            assertTrue(put.header("Access-Control-Expose-Headers")!!.contains("x-amz-meta-shape"))
+
+            val foreignPut = send(
+                "PUT",
+                "/$BUCKET/foreign.txt",
+                headers = mapOf("Origin" to "https://evil.example"),
+                body = "Test"
+            )
+            assertEquals(200, foreignPut.status)
+            assertNull(foreignPut.header("Access-Control-Allow-Origin"))
+
+            val boundary = "----CorsFormBoundary"
+            val policy = Base64.getEncoder().encodeToString(
+                """{"expiration": "${Instant.now().plusSeconds(3600)}", "conditions": [{"bucket": "$BUCKET"}, ["eq", "${'$'}key", "post.txt"]]}"""
+                    .toByteArray()
+            )
+            val mac = Mac.getInstance("HmacSHA1")
+            mac.init(SecretKeySpec(SECRET_ACCESS_KEY.toByteArray(), "HmacSHA1"))
+            val fields = mapOf(
+                "key" to "post.txt",
+                "AWSAccessKeyId" to ACCESS_KEY,
+                "policy" to policy,
+                "signature" to Base64.getEncoder().encodeToString(mac.doFinal(policy.toByteArray()))
+            )
+            val form = fields.entries.joinToString("") { (name, value) ->
+                "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
+            } + "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"post.txt\"\r\n" +
+                       "Content-Type: text/plain\r\n\r\nTest\r\n--$boundary--\r\n"
+            val post = send(
+                "POST",
+                "/$BUCKET",
+                headers = origin,
+                body = form,
+                contentType = "multipart/form-data; boundary=$boundary"
+            )
+            assertEquals(204, post.status)
+            assertEquals("https://app.example.com", post.header("Access-Control-Allow-Origin"))
+            assertTrue(post.header("Access-Control-Expose-Headers")!!.contains("ETag"))
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
+    fun `Error responses still carry the CORS headers of the matching rule`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(
+                        CORSRule.builder().allowedOrigins("https://app.example.com").allowedMethods("GET").build()
+                    )
+                }
+            }
+
+            val missing = send("GET", "/$BUCKET/missing.txt", headers = mapOf("Origin" to "https://app.example.com"))
+            assertEquals(404, missing.status)
+            assertEquals("NoSuchKey", missing.errorCode())
+            assertEquals("https://app.example.com", missing.header("Access-Control-Allow-Origin"))
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
+    fun `A wildcard rule answers with a wildcard and without credentials`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(CORSRule.builder().allowedOrigins("*").allowedMethods("GET").build())
+                }
+            }
+            putObjectWithContent(client, BUCKET, KEY, "Test")
+
+            val response = send("GET", "/$BUCKET/$KEY", headers = mapOf("Origin" to "https://anywhere.example"))
+            assertEquals(200, response.status)
+            assertEquals("*", response.header("Access-Control-Allow-Origin"))
+            assertNull(response.header("Access-Control-Allow-Credentials"))
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
+    fun `An object named like the CORS file cannot touch the CORS configuration`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(
+                        CORSRule.builder().allowedOrigins("https://app.example.com").allowedMethods("GET").build()
+                    )
+                }
+            }
+
+            putObjectWithContent(client, BUCKET, "\$cors.xml", "not a configuration")
+            val stored = client.getBucketCors { it.bucket(BUCKET) }
+            assertEquals(listOf("https://app.example.com"), stored.corsRules().single().allowedOrigins())
+
+            client.deleteObject { it.bucket(BUCKET).key("\$cors.xml") }
+            val afterDelete = client.getBucketCors { it.bucket(BUCKET) }
+            assertEquals(listOf("https://app.example.com"), afterDelete.corsRules().single().allowedOrigins())
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
     fun `CORS configuration is shown on the bucket page`() {
         createClient().use { client ->
             createBucket(client, BUCKET)
@@ -320,6 +472,13 @@ class CorsTest : BaseSdkSupportTest() {
                     )
                 }
             }
+
+            // the UI and its API never answer foreign origins, whatever the bucket's rules say
+            val uiWithOrigin = send("GET", "/ui/$BUCKET", headers = mapOf("Origin" to "https://app.example.com"))
+            assertEquals(200, uiWithOrigin.status)
+            assertNull(uiWithOrigin.header("Access-Control-Allow-Origin"))
+            val apiWithOrigin = send("GET", "/.api/buckets", headers = mapOf("Origin" to "https://app.example.com"))
+            assertNull(apiWithOrigin.header("Access-Control-Allow-Origin"))
 
             val page = send("GET", "/ui/$BUCKET")
             assertEquals(200, page.status)
@@ -364,11 +523,15 @@ class CorsTest : BaseSdkSupportTest() {
         method: String,
         path: String,
         headers: Map<String, String> = emptyMap(),
-        body: String? = null
+        body: String? = null,
+        contentType: String? = null
     ): RawResponse {
         val connection = URI(ENDPOINT + path).toURL().openConnection() as HttpURLConnection
         connection.requestMethod = method
         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+        if (contentType != null) {
+            connection.setRequestProperty("Content-Type", contentType)
+        }
         if (body != null) {
             connection.doOutput = true
             connection.outputStream.use { it.write(body.toByteArray()) }

@@ -286,6 +286,17 @@ public class S3Dispatcher implements WebDispatcher {
     }
 
     /**
+     * Determines if the given request addresses the web UI or its API instead of the S3 API.
+     *
+     * @param webContext the HTTP request to check
+     * @return <tt>true</tt> if the request is served by the UI or its API, <tt>false</tt> otherwise
+     */
+    public static boolean isUiOrApiRequest(WebContext webContext) {
+        String uri = parseRequest(webContext).uri;
+        return UI_PATH.equals(uri) || uri.startsWith(UI_PATH_PREFIX) || uri.startsWith(API_PATH_PREFIX);
+    }
+
+    /**
      * Determines if the request addresses a sub-resource which is processed by dispatch(...) once the body of the
      * request has arrived.
      * <p>
