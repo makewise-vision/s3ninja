@@ -426,6 +426,30 @@ class CorsTest {
     }
 
     @Test
+    fun `An object named like the CORS file cannot touch the CORS configuration`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(
+                        CORSRule.builder().allowedOrigins("https://app.example.com").allowedMethods("GET").build()
+                    )
+                }
+            }
+
+            putObjectWithContent(client, BUCKET, "\$cors.xml", "not a configuration")
+            val stored = client.getBucketCors { it.bucket(BUCKET) }
+            assertEquals(listOf("https://app.example.com"), stored.corsRules().single().allowedOrigins())
+
+            client.deleteObject { it.bucket(BUCKET).key("\$cors.xml") }
+            val afterDelete = client.getBucketCors { it.bucket(BUCKET) }
+            assertEquals(listOf("https://app.example.com"), afterDelete.corsRules().single().allowedOrigins())
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
     fun `CORS configuration is shown on the bucket page`() {
         createClient().use { client ->
             createBucket(client, BUCKET)
