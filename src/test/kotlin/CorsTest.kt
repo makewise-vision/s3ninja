@@ -19,7 +19,6 @@ import sirius.kernel.SiriusExtension
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
 import software.amazon.awssdk.regions.Region
-import software.amazon.awssdk.services.s3.S3AsyncClient
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.S3Configuration
 import software.amazon.awssdk.services.s3.model.BucketCannedACL
@@ -31,24 +30,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @ExtendWith(SiriusExtension::class)
-class CorsTest : BaseSdkSupportTest() {
-
-    override fun getClient(): S3Client {
-        return createClient()
-    }
-
-    override fun getAsyncClient(): S3AsyncClient {
-        return S3AsyncClient.builder()
-            .credentialsProvider(
-                StaticCredentialsProvider.create(
-                    AwsBasicCredentials.create(ACCESS_KEY, SECRET_ACCESS_KEY)
-                )
-            )
-            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
-            .endpointOverride(URI.create(ENDPOINT))
-            .region(Region.EU_CENTRAL_1)
-            .build()
-    }
+class CorsTest {
 
     @Test
     fun `CORS configuration can be stored, read and deleted`() {
@@ -125,6 +107,8 @@ class CorsTest : BaseSdkSupportTest() {
             assertEquals(400, tooMany.status)
             assertEquals("InvalidRequest", tooMany.errorCode())
 
+            assertS3Error("NoSuchCORSConfiguration") { client.getBucketCors { it.bucket(BUCKET) } }
+
             val maxAgeTooHigh = send(
                 "PUT",
                 "/$BUCKET?cors",
@@ -139,8 +123,6 @@ class CorsTest : BaseSdkSupportTest() {
                 body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 86400))
             )
             assertEquals(200, maxAgeAtLimit.status)
-
-            assertS3Error("NoSuchCORSConfiguration") { client.getBucketCors { it.bucket(BUCKET) } }
 
             cleanupBuckets(client, BUCKET)
         }
