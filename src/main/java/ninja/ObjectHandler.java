@@ -135,8 +135,9 @@ public class ObjectHandler {
         Optional<String> etag = storeObject(webContext, bucket, id, inputStream);
         if (etag.isPresent()) {
             Response response = webContext.respondWith();
-            response.addHeader(S3Dispatcher.HTTP_HEADER_NAME_ETAG, quoteEtag(etag.get())).status(HttpResponseStatus.OK);
+            response.addHeader(S3Dispatcher.HTTP_HEADER_NAME_ETAG, quoteEtag(etag.get()));
             corsHandler.applyExposeHeaders(webContext, bucket.getName(), response);
+            response.status(HttpResponseStatus.OK);
             responder.signalObjectSuccess(webContext);
         }
     }

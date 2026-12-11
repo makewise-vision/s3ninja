@@ -25,6 +25,10 @@ import software.amazon.awssdk.services.s3.model.BucketCannedACL
 import software.amazon.awssdk.services.s3.model.CORSRule
 import java.net.HttpURLConnection
 import java.net.URI
+import java.time.Instant
+import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -317,6 +321,111 @@ class CorsTest {
     }
 
     @Test
+    fun `Browser uploads carry the CORS headers of the matching rule`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(
+                        CORSRule.builder()
+                            .allowedOrigins("https://app.example.com")
+                            .allowedMethods("PUT", "POST")
+                            .exposeHeaders("x-amz-meta-shape")
+                            .build()
+                    )
+                }
+            }
+            val origin = mapOf("Origin" to "https://app.example.com")
+
+            val put = send("PUT", "/$BUCKET/put.txt", headers = origin, body = "Test")
+            assertEquals(200, put.status)
+            assertEquals("https://app.example.com", put.header("Access-Control-Allow-Origin"))
+            assertTrue(put.header("Access-Control-Expose-Headers")!!.contains("ETag"))
+            assertTrue(put.header("Access-Control-Expose-Headers")!!.contains("x-amz-meta-shape"))
+
+            val foreignPut = send(
+                "PUT",
+                "/$BUCKET/foreign.txt",
+                headers = mapOf("Origin" to "https://evil.example"),
+                body = "Test"
+            )
+            assertEquals(200, foreignPut.status)
+            assertNull(foreignPut.header("Access-Control-Allow-Origin"))
+
+            val boundary = "----CorsFormBoundary"
+            val policy = Base64.getEncoder().encodeToString(
+                """{"expiration": "${Instant.now().plusSeconds(3600)}", "conditions": [{"bucket": "$BUCKET"}, ["eq", "${'$'}key", "post.txt"]]}"""
+                    .toByteArray()
+            )
+            val mac = Mac.getInstance("HmacSHA1")
+            mac.init(SecretKeySpec(SECRET_ACCESS_KEY.toByteArray(), "HmacSHA1"))
+            val fields = mapOf(
+                "key" to "post.txt",
+                "AWSAccessKeyId" to ACCESS_KEY,
+                "policy" to policy,
+                "signature" to Base64.getEncoder().encodeToString(mac.doFinal(policy.toByteArray()))
+            )
+            val form = fields.entries.joinToString("") { (name, value) ->
+                "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
+            } + "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"post.txt\"\r\n" +
+                       "Content-Type: text/plain\r\n\r\nTest\r\n--$boundary--\r\n"
+            val post = send(
+                "POST",
+                "/$BUCKET",
+                headers = origin,
+                body = form,
+                contentType = "multipart/form-data; boundary=$boundary"
+            )
+            assertEquals(204, post.status)
+            assertEquals("https://app.example.com", post.header("Access-Control-Allow-Origin"))
+            assertTrue(post.header("Access-Control-Expose-Headers")!!.contains("ETag"))
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
+    fun `Error responses still carry the CORS headers of the matching rule`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(
+                        CORSRule.builder().allowedOrigins("https://app.example.com").allowedMethods("GET").build()
+                    )
+                }
+            }
+
+            val missing = send("GET", "/$BUCKET/missing.txt", headers = mapOf("Origin" to "https://app.example.com"))
+            assertEquals(404, missing.status)
+            assertEquals("NoSuchKey", missing.errorCode())
+            assertEquals("https://app.example.com", missing.header("Access-Control-Allow-Origin"))
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
+    fun `A wildcard rule answers with a wildcard and without credentials`() {
+        createClient().use { client ->
+            client.createBucket { it.bucket(BUCKET).acl(BucketCannedACL.PUBLIC_READ_WRITE) }
+            client.putBucketCors {
+                it.bucket(BUCKET).corsConfiguration { cors ->
+                    cors.corsRules(CORSRule.builder().allowedOrigins("*").allowedMethods("GET").build())
+                }
+            }
+            putObjectWithContent(client, BUCKET, KEY, "Test")
+
+            val response = send("GET", "/$BUCKET/$KEY", headers = mapOf("Origin" to "https://anywhere.example"))
+            assertEquals(200, response.status)
+            assertEquals("*", response.header("Access-Control-Allow-Origin"))
+            assertNull(response.header("Access-Control-Allow-Credentials"))
+
+            cleanupBuckets(client, BUCKET)
+        }
+    }
+
+    @Test
     fun `CORS configuration is shown on the bucket page`() {
         createClient().use { client ->
             createBucket(client, BUCKET)
@@ -390,11 +499,15 @@ class CorsTest {
         method: String,
         path: String,
         headers: Map<String, String> = emptyMap(),
-        body: String? = null
+        body: String? = null,
+        contentType: String? = null
     ): RawResponse {
         val connection = URI(ENDPOINT + path).toURL().openConnection() as HttpURLConnection
         connection.requestMethod = method
         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+        if (contentType != null) {
+            connection.setRequestProperty("Content-Type", contentType)
+        }
         if (body != null) {
             connection.doOutput = true
             connection.outputStream.use { it.write(body.toByteArray()) }
