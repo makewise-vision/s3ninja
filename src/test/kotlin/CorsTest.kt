@@ -107,22 +107,23 @@ class CorsTest {
             assertEquals(400, tooMany.status)
             assertEquals("InvalidRequest", tooMany.errorCode())
 
+            val negativeMaxAge = send(
+                "PUT",
+                "/$BUCKET?cors",
+                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = -1))
+            )
+            assertEquals(400, negativeMaxAge.status)
+            assertEquals("InvalidRequest", negativeMaxAge.errorCode())
+
             assertS3Error("NoSuchCORSConfiguration") { client.getBucketCors { it.bucket(BUCKET) } }
 
-            val maxAgeTooHigh = send(
+            // S3 documents no upper limit for MaxAgeSeconds, so large values must be accepted
+            val largeMaxAge = send(
                 "PUT",
                 "/$BUCKET?cors",
-                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 86401))
+                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 604800))
             )
-            assertEquals(400, maxAgeTooHigh.status)
-            assertEquals("InvalidRequest", maxAgeTooHigh.errorCode())
-
-            val maxAgeAtLimit = send(
-                "PUT",
-                "/$BUCKET?cors",
-                body = corsXml(corsRule(listOf("*"), listOf("GET"), maxAgeSeconds = 86400))
-            )
-            assertEquals(200, maxAgeAtLimit.status)
+            assertEquals(200, largeMaxAge.status)
 
             cleanupBuckets(client, BUCKET)
         }

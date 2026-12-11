@@ -182,8 +182,6 @@ public final class CorsConfiguration {
         }
     }
 
-    private static final int MAX_AGE_SECONDS_LIMIT = 86400;
-
     private static int parseMaxAgeSeconds(StructuredNode ruleNode) {
         String value = ruleNode.queryString("MaxAgeSeconds");
         if (Strings.isEmpty(value)) {
@@ -191,14 +189,10 @@ public final class CorsConfiguration {
         }
 
         try {
-            int maxAgeSeconds = Integer.parseInt(value);
+            int maxAgeSeconds = Integer.parseInt(value.trim());
             if (maxAgeSeconds < 0) {
-                throw new NumberFormatException("negative value");
-            }
-            if (maxAgeSeconds > MAX_AGE_SECONDS_LIMIT) {
                 throw new InvalidRuleException(S3ErrorCode.InvalidRequest,
-                                               "The MaxAgeSeconds element must not exceed " + MAX_AGE_SECONDS_LIMIT
-                                               + " seconds (24 hours).");
+                                               "The MaxAgeSeconds element must be a non-negative integer.");
             }
             return maxAgeSeconds;
         } catch (NumberFormatException exception) {
